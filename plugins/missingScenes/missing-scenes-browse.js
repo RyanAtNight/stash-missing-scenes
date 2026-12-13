@@ -374,6 +374,17 @@
 
     // Controls are rebuilt on every render; always re-attach so they work during a load
     setupControlHandlers(container);
+    if (isLoading && !loading) markPagePending(container);
+  }
+
+  function markPagePending(container) {
+    for (const id of ['#ms-load-more-btn', '#ms-retry-btn']) {
+      const button = container.querySelector(id);
+      if (button) {
+        button.disabled = true;
+        button.textContent = id === '#ms-retry-btn' ? 'Retrying...' : 'Loading more...';
+      }
+    }
   }
 
   /**
@@ -385,6 +396,7 @@
 
     if (reset) {
       currentCursor = null;
+      whisparrError = null;
       missingScenes = [];
       hasMore = true;
       isComplete = false;
@@ -396,7 +408,12 @@
     // A newer request (sort/filter/endpoint change) or leaving the page supersedes this one
     const token = ++requestToken;
     isLoading = true;
-    renderPage(container, { loading: true, error: null, scenes: missingScenes, stats: null });
+    if (reset) {
+      renderPage(container, { loading: true, error: null, scenes: missingScenes, stats: null });
+    } else {
+      // Leave the current cards and their pending actions intact while fetching.
+      markPagePending(container);
+    }
 
     try {
       const result = await browseStashdb({
@@ -434,7 +451,8 @@
       isComplete = !!result.is_complete;
       whisparrConfigured = result.whisparr_configured;
       whisparrSearchOnAdd = result.whisparr_search_on_add || false;
-      whisparrError = result.whisparr_error || null;
+      // Later pages only check their own cards.
+      whisparrError = result.whisparr_error || whisparrError;
       stashdbUrl = result.stashdb_url || "https://stashdb.org";
       stashdbName = result.stashdb_name || stashdbName;
       activeFilterTagIds = result.active_filter_tag_ids || [];
@@ -588,7 +606,7 @@
 
         // Reset state for fresh page load
         requestToken++;
-        pageSession++;
+        const session = ++pageSession;
         missingScenes = [];
         currentCursor = null;
         hasMore = true;
@@ -598,9 +616,13 @@
         ownedByFingerprint = 0;
         fingerprintBuild = { running: false, message: null };
 
+        containerRef.current.innerHTML = '<div class="ms-placeholder" role="status">Checking endpoints...</div>';
+        availableEndpoints = [];
+        selectedEndpoint = null;
         // Fetch available endpoints before first search
         try {
           const epInfo = await getAllEndpoints();
+          if (session !== pageSession) return;
           availableEndpoints = epInfo.available_endpoints || [];
           selectedEndpoint = epInfo.default_endpoint || (availableEndpoints[0]?.endpoint);
         } catch (e) {
@@ -608,7 +630,7 @@
         }
 
         // Initial render and load
-        renderPage(containerRef.current, { loading: true, error: null, scenes: [], stats: null });
+        if (session !== pageSession) return;
         performSearch(containerRef.current, true);
       }
 

@@ -711,6 +711,7 @@
       }
       loadMoreBtn.onclick = handleLoadMore;
       loadMoreBtn.disabled = isLoading;
+      if (isLoading) loadMoreBtn.textContent = "Loading more...";
     } else {
       loadMoreBtn.style.display = "none";
     }
@@ -910,11 +911,13 @@
    * @param {boolean} reset - If true, reset pagination state for new search
    */
   async function performSearch(reset = true) {
+    if (!reset && isLoading) return;
     if (reset) {
       // Reset pagination state for new search
       currentCursor = null;
       hasMore = true;
       isComplete = false;
+      whisparrError = null;
       missingScenes = [];
       currentWarning = null;
       emptyFilterTypes = [];
@@ -929,6 +932,7 @@
     // Each call owns a token; a newer call (or closing the modal) supersedes it
     const token = ++requestToken;
     isLoading = true;
+    updateLoadMoreButton();
     setStatus(reset ? "Searching..." : "Loading more...", "loading");
     const retryFromHere = () => performSearch(false);
     // With a cursor (a failed Load More), a retry resends it instead of starting over
@@ -968,7 +972,8 @@
 
       whisparrConfigured = result.whisparr_configured || false;
       whisparrSearchOnAdd = result.whisparr_search_on_add || false;
-      whisparrError = result.whisparr_error || null;
+      // Later pages only check their own cards.
+      whisparrError = result.whisparr_error || whisparrError;
       stashdbUrl = result.stashdb_url || "https://stashdb.org";
       stashdbName = result.stashdb_name || stashdbName;
       activeFilterTagIds = result.active_filter_tag_ids || [];

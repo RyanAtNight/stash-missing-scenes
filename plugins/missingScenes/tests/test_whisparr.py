@@ -239,6 +239,15 @@ def movies_and_queue(queue_records):
     return handler
 
 
+def test_page_lookup_keeps_queue_status_without_caching_partial_library(monkeypatch):
+    seen = install(monkeypatch, movies_and_queue([{"movieId": 7, "status": "downloading"}]))
+    statuses, error = ms._whisparr_status_for_response(URL, KEY, [{"id": SID}])
+    assert error is None and statuses[SID]["status"] == "downloading"
+    assert seen[0].get_method() == "POST" and seen[0].full_url.endswith("/movie/list")
+    assert json.loads(seen[0].data) == [SID]
+    assert ms._read_whisparr_status_cache(URL) is None
+
+
 def test_status_map_tolerates_nulls(monkeypatch):
     item = {"movieId": 7, "status": None, "errorMessage": None, "size": None,
             "sizeleft": None, "trackedDownloadState": None, "timeleft": None}

@@ -1177,12 +1177,17 @@ def whisparr_get_status_map(whisparr_url, api_key):
     if cached is not None:
         return cached
 
-    status_map = {}
-
     log.LogDebug("[Whisparr] Fetching all scenes...")
     scenes = whisparr_get_all_scenes(whisparr_url, api_key)
     log.LogDebug(f"[Whisparr] Got {len(scenes)} scenes")
 
+    status_map = _movie_statuses(whisparr_url, api_key, scenes)
+    _write_whisparr_status_cache(whisparr_url, status_map)
+    return status_map
+
+
+def _movie_statuses(whisparr_url, api_key, scenes):
+    status_map = {}
     # Build a map of whisparr movie ID -> stash_id for queue lookups
     whisparr_id_to_stash_id = {}
     monitored_by_stash_id = {}
@@ -1271,13 +1276,27 @@ def whisparr_get_status_map(whisparr_url, api_key):
             }
 
     log.LogInfo(f"Built status map for {len(status_map)} Whisparr scenes")
-    _write_whisparr_status_cache(whisparr_url, status_map)
     return status_map
 
 
-def _whisparr_status_for_response(whisparr_url, api_key):
+def _whisparr_status_for_response(whisparr_url, api_key, scenes=None):
     """(status_map, error_string) for attaching to a response; error is None on success."""
     try:
+        if scenes is not None:
+            ids = [scene["id"] for scene in scenes if scene.get("id")]
+            if not ids:
+                return {}, None
+            # Whisparr v3 accepts foreign IDs in a read-only batch lookup.
+            # Never cache this subset as the complete library.
+            try:
+                movies = whisparr_request(whisparr_url, api_key, "movie/list", "POST", ids)
+            except WhisparrError as exc:
+                if exc.status not in (404, 405):
+                    raise
+            else:
+                if not isinstance(movies, list):
+                    raise WhisparrError("Unexpected Whisparr movie lookup response.")
+                return (_movie_statuses(whisparr_url, api_key, movies) if movies else {}), None
         return whisparr_get_status_map(whisparr_url, api_key), None
     except WhisparrError as e:
         return {}, str(e)
@@ -2173,7 +2192,7 @@ def find_missing_scenes_paginated(entity_type, entity_id, plugin_settings,
         whisparr_configured = True
         # Whisparr keys on StashDB ids, so another box's scenes can't be in it
         if not first_page_failed and is_stashdb_endpoint(stashdb_url):
-            whisparr_status_map, whisparr_error = _whisparr_status_for_response(whisparr_url, whisparr_api_key)
+            whisparr_status_map, whisparr_error = _whisparr_status_for_response(whisparr_url, whisparr_api_key, result["scenes"])
 
     for scene in result["scenes"]:
         scene_stash_id = scene.get("id")
@@ -2477,7 +2496,7 @@ def browse_stashdb(plugin_settings, endpoint_override=None, page_size=50, cursor
         whisparr_configured = True
         # Whisparr keys on StashDB ids, so another box's scenes can't be in it
         if not first_page_failed and is_stashdb_endpoint(stashdb_url):
-            whisparr_status_map, whisparr_error = _whisparr_status_for_response(whisparr_url, whisparr_api_key)
+            whisparr_status_map, whisparr_error = _whisparr_status_for_response(whisparr_url, whisparr_api_key, collected)
 
     for scene in collected:
         scene_stash_id = scene.get("id")
