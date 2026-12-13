@@ -53,7 +53,7 @@
     if (selectedEndpoint) {
       args.endpoint = selectedEndpoint;
     }
-    return runPluginOperation(args);
+    return runPluginOperation(args, options.scope);
   }
 
   // Page state (module-scoped for persistence)
@@ -85,6 +85,8 @@
   let fingerprintInfo = null; // fingerprint fields of the last response
   let ownedByFingerprint = 0; // scenes left out as owned by fingerprint, over the pages loaded
   let fingerprintBuild = { running: false, message: null }; // a build started from this page
+  let replayed = false;
+  let prefetchTimer;
   let pageSession = 0; // bumped when the page is (re)entered or left
   let lastRenderState = null; // for re-rendering while a build runs
 
@@ -406,6 +408,7 @@
     }
 
     // A newer request (sort/filter/endpoint change) or leaving the page supersedes this one
+    clearTimeout(prefetchTimer);
     const token = ++requestToken;
     isLoading = true;
     if (reset) {
@@ -416,9 +419,13 @@
     }
 
     try {
-      const result = await browseStashdb({
-        pageSize: pageSize,
-        cursor: currentCursor,
+      // Offset cursors drift when the provider inserts a scene. After a
+      // replay, fetch the first two pages together (backend limit 100).
+      const replace = !reset && replayed;
+      const options = {
+        scope: reset ? null : token - 1,
+        pageSize: replace ? pageSize * 2 : pageSize,
+        cursor: replace ? null : currentCursor,
         sort: sortField,
         direction: sortDirection,
         filterFavoritePerformers,
@@ -426,11 +433,12 @@
         filterFavoriteTags,
         filterFavoriteStudiosChildren,
         filterFavoriteTagsChildren,
-      });
+      };
+      const result = await browseStashdb(options);
       if (token !== requestToken) return;
 
       const failureText = describeFailure(result);
-      if (failureText && !result.partial) {
+      if (failureText && (!result.partial || replace)) {
         // Nothing new loaded: keep the scenes and the cursor, so a retry resends it
         isLoading = false;
         hasMore = currentCursor !== null;
@@ -445,7 +453,12 @@
       }
 
       const newScenes = result.missing_scenes || [];
-      missingScenes = reset ? newScenes : [...missingScenes, ...newScenes];
+      replayed = !!result.replayed;
+      if (replace) {
+        ownedByFingerprint = 0;
+        whisparrError = null;
+      }
+      missingScenes = reset || replace ? newScenes : [...missingScenes, ...newScenes];
       currentCursor = result.cursor || null;
       hasMore = !!result.has_more;
       isComplete = !!result.is_complete;
@@ -479,6 +492,17 @@
           cache_info: result.cache_info || null,
         }
       });
+      // Only a displayed page can schedule its successor. Give quick navigation
+      // and filter changes a chance to cancel before contacting the provider.
+      if (hasMore && currentCursor && !isComplete && !failureText && !whisparrError) {
+        prefetchTimer = setTimeout(() => {
+          if (token !== requestToken || !container.isConnected) return;
+          browseStashdb({ ...options, scope: token, pageSize: replayed ? pageSize * 2 : pageSize,
+            cursor: replayed ? null : currentCursor }).catch(() => {
+            // A failed preload is evicted. Load More retries it normally.
+          });
+        }, 350);
+      }
     } catch (error) {
       if (token !== requestToken) return;
       console.error("[MissingScenes] Browse failed:", error);
@@ -637,7 +661,7 @@
       init();
 
       // Leaving the page: ignore any response still in flight
-      return () => { requestToken++; pageSession++; };
+      return () => { clearTimeout(prefetchTimer); requestToken++; pageSession++; };
     }, []);
 
     return React.createElement('div', {
@@ -689,7 +713,8 @@
       Missing Scenes
     `;
     btn.onclick = () => {
-      window.location.href = BROWSE_PATH;
+      window.history.pushState(null, "", BROWSE_PATH);
+      window.dispatchEvent(new PopStateEvent("popstate"));
     };
 
     if (insertionPoint) {

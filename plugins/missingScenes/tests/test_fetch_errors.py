@@ -194,6 +194,7 @@ def test_page_cap_returns_a_cursor(monkeypatch):
     calls = serve(monkeypatch, lambda p: pg([f"p{p}-{i}" for i in range(100)], 100000, True))
     res = find(page_size=10)
     assert len(calls) == ms.MAX_PAGES_PER_REQUEST
+    assert res["scan_limit_reached"] is True
     assert res["missing_scenes"] == []
     assert res["has_more"] is True
     assert res["is_complete"] is False
@@ -520,6 +521,7 @@ def test_browse_page_cap_returns_a_cursor(monkeypatch):
                   target="query_scenes_browse")
     res = browse(page_size=10)
     assert len(calls) == ms.MAX_PAGES_PER_REQUEST
+    assert res["scan_limit_reached"] is True
     assert res["has_more"] is True
     state = ms.decode_cursor(res["cursor"])
     assert state["stashdb_page"] == ms.MAX_PAGES_PER_REQUEST + 1
