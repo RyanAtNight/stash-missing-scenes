@@ -2237,6 +2237,7 @@ def find_missing_scenes_paginated(entity_type, entity_id, plugin_settings,
         **estimate,
         "missing_count_loaded": len(formatted_scenes),
         "cursor": result["next_cursor"],
+        "scan_limit_reached": result["stashdb_pages_fetched"] >= MAX_PAGES_PER_REQUEST,
         "has_more": result["next_cursor"] is not None,
         "is_complete": is_complete,
         "missing_scenes": formatted_scenes,
@@ -2513,6 +2514,7 @@ def browse_stashdb(plugin_settings, endpoint_override=None, page_size=50, cursor
         "total_on_stashdb": result["total_on_stashdb"],
         "missing_count_loaded": len(formatted_scenes),
         "cursor": result["next_cursor"],
+        "scan_limit_reached": result["stashdb_pages_fetched"] >= MAX_PAGES_PER_REQUEST,
         "has_more": result["next_cursor"] is not None,
         "is_complete": result["is_complete"],
         "missing_scenes": formatted_scenes,
@@ -2745,6 +2747,12 @@ def whisparr_set_monitored(whisparr_url, api_key, movie_id, monitored):
         result = whisparr_request(whisparr_url, api_key, endpoint, method="PUT", payload=scene)
     finally:
         invalidate_whisparr_status(whisparr_url)
+    if monitored:
+        # Some servers acknowledge a PUT without returning the updated movie.
+        if not isinstance(result, dict) or "monitored" not in result:
+            result = whisparr_request(whisparr_url, api_key, endpoint)
+        if not isinstance(result, dict) or result.get("monitored") is not True:
+            raise WhisparrError("Whisparr did not confirm that the scene is monitored.")
     log.LogInfo(f"{'Monitored' if monitored else 'Unmonitored'} scene {movie_id} in Whisparr")
     return result
 

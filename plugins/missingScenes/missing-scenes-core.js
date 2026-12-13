@@ -45,10 +45,59 @@
     return result.data;
   }
 
-  /**
-   * Run a plugin operation via GraphQL
-   */
-  async function runPluginOperation(args) {
+  const pages = new Map();
+  const PAGE_TTL = 60_000;
+  const MAX_PAGES = 12; // Bound memory even when browsing many entities in a minute.
+
+  async function runPluginOperation(args, scope = null) {
+    if (args.operation === "browse_stashdb" || args.operation === "find_missing") {
+      // Only first pages can be replayed across searches. A continuation belongs
+      // to its displayed predecessor and can only share that page's preload.
+      if (scope === null && (args.cursor || args.page_size > 50)) return requestOperation(args);
+      const key = JSON.stringify([scope, args]);
+      const now = Date.now();
+      for (const [id, entry] of pages) {
+        if (entry.expires <= now) pages.delete(id);
+      }
+      let entry = pages.get(key);
+      const replayed = !!entry && scope === null;
+      if (!entry) {
+        if (pages.size >= MAX_PAGES) pages.delete(pages.keys().next().value);
+        entry = { expires: now + PAGE_TTL, request: requestOperation(args) };
+        pages.set(key, entry);
+      }
+      // Share an in-flight prefetch, but never share mutable card state.
+      let result;
+      try {
+        result = await entry.request;
+        const copy = JSON.parse(JSON.stringify(result));
+        // Doubling the requested size cannot advance past the provider scan
+        // limit. Always continue a capped first page from its own cursor.
+        if (scope === null && result.scan_limit_reached) {
+          if (pages.get(key) === entry) pages.delete(key);
+        } else if (replayed) {
+          copy.replayed = true;
+        }
+        return copy;
+      } finally {
+        if ((!result?.missing_scenes || result.error || result.partial || result.whisparr_error)
+            && pages.get(key) === entry) pages.delete(key);
+      }
+    }
+
+    if (["add_to_whisparr", "monitor_in_whisparr", "build_fingerprint_index"].includes(args.operation)) {
+      pages.clear();
+      try {
+        return await requestOperation(args);
+      } finally {
+        // Also discard reads started while the write was in flight.
+        pages.clear();
+      }
+    }
+    return requestOperation(args);
+  }
+
+  async function requestOperation(args) {
     const query = `
       mutation RunPluginOperation($plugin_id: ID!, $args: Map) {
         runPluginOperation(plugin_id: $plugin_id, args: $args)
@@ -303,8 +352,8 @@
     };
     if (endpoint) args.endpoint = endpoint;
     const result = await runPluginOperation(args);
-    if (result && result.success === false) {
-      throw new Error(result.error || "Whisparr add failed");
+    if (result?.success !== true) {
+      throw new Error(result?.error || "Whisparr did not confirm the add");
     }
     return result;
   }
@@ -321,8 +370,8 @@
     };
     if (endpoint) args.endpoint = endpoint;
     const result = await runPluginOperation(args);
-    if (result && result.success === false) {
-      throw new Error(result.error || "Whisparr monitor failed");
+    if (result?.success !== true) {
+      throw new Error(result?.error || "Whisparr did not confirm monitoring");
     }
     return result;
   }

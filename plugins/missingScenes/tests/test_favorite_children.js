@@ -192,7 +192,8 @@ test("browse: include-children args go out only while the parent filter is on", 
   assert.ok(/checked/.test(inputTag(c.innerHTML, "ms-filter-studios-children")));
 
   await change(ms, c, "ms-filter-studios", false);
-  last = calls[calls.length - 1];
+  assert.strictEqual(calls.length, 3, "back to the cached unfiltered page");
+  last = calls[0];
   assert.strictEqual(last.filter_favorite_studios, false);
   assert.strictEqual(last.favorite_studios_include_children, undefined);
   const tag = inputTag(c.innerHTML, "ms-filter-studios-children");

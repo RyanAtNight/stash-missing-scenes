@@ -48,6 +48,7 @@
   let selectedEndpoint = null;
 
   // Pagination state
+  let replayed = false;
   let currentCursor = null;
   let hasMore = true;
   let isComplete = false;
@@ -939,9 +940,11 @@
     const retryAll = () => performSearch(!currentCursor);
 
     try {
+      // Refresh a cached prefix together with its continuation in one request.
+      const replace = !reset && replayed;
       const result = await findMissingScenes(currentEntityType, currentEntityId, selectedEndpoint, {
-        pageSize: 50,
-        cursor: currentCursor,
+        pageSize: replace ? 100 : 50,
+        cursor: replace ? null : currentCursor,
         sort: sortField,
         direction: sortDirection,
         filterFavoritePerformers: filterFavoritePerformers,
@@ -953,7 +956,7 @@
       if (token !== requestToken) return;
 
       const failureText = describeFailure(result);
-      if (failureText && !result.partial) {
+      if (failureText && (!result.partial || replace)) {
         // Nothing new loaded: keep what we have and offer a retry
         if (missingScenes.length === 0) {
           showError(failureText, retryAll);
@@ -968,7 +971,12 @@
 
       // Append new scenes to existing list
       const newScenes = result.missing_scenes || [];
-      missingScenes = [...missingScenes, ...newScenes];
+      replayed = !!result.replayed;
+      if (replace) {
+        ownedByFingerprint = 0;
+        whisparrError = null;
+      }
+      missingScenes = replace ? newScenes : [...missingScenes, ...newScenes];
 
       whisparrConfigured = result.whisparr_configured || false;
       whisparrSearchOnAdd = result.whisparr_search_on_add || false;

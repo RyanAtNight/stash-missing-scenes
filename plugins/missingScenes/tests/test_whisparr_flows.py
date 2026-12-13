@@ -555,6 +555,14 @@ def test_monitor_stashdb_or_missing_endpoint_monitors(monkeypatch, kwargs):
     assert writes(seen) == ["PUT movie/7"]
 
 
+def test_unconfirmed_monitor_does_not_start_search(monkeypatch):
+    fail = lambda method, path: {"monitored": False} if method == "PUT" else None
+    seen = install(monkeypatch, whisparr(movies=[UNMON], fail=fail))
+    res = ms.monitor_in_whisparr(SID, "T", dict(ADD_SETTINGS, whisparrSearchOnAdd=True))
+    assert res["success"] is False and "did not confirm" in res["error"]
+    assert writes(seen) == ["PUT movie/7"]
+
+
 def test_monitor_with_search_on_sets_monitored_then_searches(monkeypatch):
     seen = install(monkeypatch, whisparr(movies=[UNMON]))
     res = ms.monitor_in_whisparr(SID, "T", dict(ADD_SETTINGS, whisparrSearchOnAdd=True), endpoint=STASHDB)

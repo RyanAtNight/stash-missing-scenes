@@ -164,10 +164,113 @@ test("modal: auth error hint and rate limit text", async () => {
   assert.ok(text(b.els["ms-results"]).includes("rate-limited, try again in 30 s"), text(b.els["ms-results"]));
 });
 
+test("Browse preloads only one page ahead and retries a failed preload on click", async () => {
+  const calls = [];
+  const ms = loadMissingScenes({ fetchResponses: { RunPluginOperation: body => {
+    calls.push(body.variables.args.cursor);
+    return wrap(calls.length === 2 ? failure() : okPage({
+      has_more: true, is_complete: false, cursor: "page" + calls.length,
+    }));
+  } } });
+  const c = browseContainer();
+  c.isConnected = true;
+  await ms.exports.browse.performSearch(c, true);
+  ms.flushTimers();
+  await ms.settle();
+  assert.deepStrictEqual(calls, [null, "page1"]);
+  await ms.exports.browse.performSearch(c, false);
+  assert.deepStrictEqual(calls, [null, "page1", "page1"]);
+  c.isConnected = false;
+  ms.flushTimers();
+  assert.strictEqual(calls.length, 3);
+});
+
+test("Browse stops after one successful preload until its page is displayed", async () => {
+  const calls = [];
+  const ms = loadMissingScenes({ fetchResponses: { RunPluginOperation: body => {
+    calls.push(body.variables.args.cursor);
+    return wrap(okPage({ has_more: true, is_complete: false, cursor: "page" + calls.length }));
+  } } });
+  const c = browseContainer();
+  c.isConnected = true;
+  await ms.exports.browse.performSearch(c, true);
+  ms.flushTimers();
+  await ms.settle();
+  ms.flushTimers();
+  assert.deepStrictEqual(calls, [null, "page1"]);
+  await ms.exports.browse.performSearch(c, false);
+  ms.flushTimers();
+  assert.deepStrictEqual(calls, [null, "page1", "page2"]);
+});
+
+test("a full page at the scan limit continues from its cursor on revisit", async () => {
+  for (const modal of [true, false]) {
+    const calls = [];
+    const { ms, m } = modalSetup({ RunPluginOperation: body => {
+      const args = body.variables.args;
+      calls.push(args);
+      return wrap(okPage({ missing_scenes: Array.from({ length: 50 }, (_, i) => scene(i)),
+        scan_limit_reached: true, has_more: true, is_complete: false, cursor: "page51" }));
+    } });
+    const c = browseContainer();
+    const search = reset => modal ? m.performSearch(reset) : ms.exports.browse.performSearch(c, reset);
+    await search(true);
+    await search(true);
+    await search(false);
+    assert.strictEqual(calls.length, 3);
+    assert.strictEqual(calls[2].cursor, "page51");
+  }
+});
+
+test("Load More refreshes a replayed prefix when a new scene shifts offsets", async () => {
+  for (const modal of [true, false]) {
+    const calls = [];
+    const { ms, m, els } = modalSetup({ RunPluginOperation: body => {
+      const args = body.variables.args;
+      calls.push(args);
+      const ids = calls.length === 1 ? ["a", "b"] : args.cursor ? ["b", "c"] : ["x", "a", "b", "c"];
+      return wrap(okPage({ missing_scenes: ids.map(scene), has_more: true, is_complete: false, cursor: "offset" }));
+    } });
+    const c = browseContainer();
+    const search = reset => modal ? m.performSearch(reset) : ms.exports.browse.performSearch(c, reset);
+    await search(true);
+    await search(true);
+    assert.strictEqual(calls.length, 1);
+    await search(false);
+    assert.strictEqual(calls[1].page_size, 100);
+    assert.ok(!calls[1].cursor);
+    const output = text(modal ? els["ms-results"] : c);
+    assert.ok(output.includes("Scene x") && output.includes("Scene c"), output);
+  }
+});
+
+test("shared page reads isolate card state and expire on a Whisparr action", async () => {
+  const d = deferred();
+  const { exports: { core } } = loadMissingScenes({ fetchResponses: { RunPluginOperation: d.handler } });
+  const read = () => core.runPluginOperation({ operation: "browse_stashdb", cursor: null });
+  const preload = read();
+  const click = read();
+  assert.strictEqual(d.pending.length, 1);
+  d.pending[0].resolve(wrap(okPage()));
+  (await preload).missing_scenes[0].in_whisparr = true;
+  assert.ok(!(await click).missing_scenes[0].in_whisparr);
+  await read();
+  assert.strictEqual(d.pending.length, 1);
+
+  const add = core.addToWhisparr("a", "Scene a");
+  d.pending[1].resolve(wrap({ message: "no confirmation" }));
+  await assert.rejects(add, /did not confirm/);
+  const fresh = read();
+  assert.strictEqual(d.pending.length, 3);
+  d.pending[2].resolve(wrap(okPage()));
+  await fresh;
+});
+
 test("modal: a superseded response is ignored", async () => {
   const d = deferred();
   const { ms, els, m } = modalSetup({ RunPluginOperation: d.handler });
   const p1 = m.performSearch(true);
+  m.setSortField("TITLE");
   const p2 = m.performSearch(true);
   d.pending[1].resolve(wrap(okPage({ missing_scenes: [scene("new")] })));
   await p2;
